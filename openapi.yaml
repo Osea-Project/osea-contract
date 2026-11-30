@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Osea microservice API
-  version: 0.2.0
+  version: 0.3.0
   summary: REST API exposed by every Osea hypervisor microservice.
   description: |
     Single contract implemented by `osea-service-windows` (Hyper-V, Failover
@@ -115,13 +115,17 @@ paths:
       tags: [Virtual machines]
       summary: Start a stopped virtual machine.
       description: |
-        Returns once the hypervisor reports the machine as running or
-        starting. Calling it on a machine that is already running returns 409.
+        Returns `202` with a task as soon as the hypervisor accepts the
+        request. Follow it with `getTask`, and the machine with
+        `getVirtualMachine`. Calling it on a machine that is already running
+        returns 409.
       parameters:
         - $ref: "#/components/parameters/VirtualMachineId"
       responses:
-        "200":
-          $ref: "#/components/responses/VirtualMachineAfterAction"
+        "202":
+          $ref: "#/components/responses/TaskAccepted"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
@@ -136,14 +140,16 @@ paths:
       tags: [Virtual machines]
       summary: Ask the guest operating system to shut down.
       description: |
-        Graceful shutdown through the guest tools. The machine may still be
-        running when the response is sent. Poll `getVirtualMachine` to follow
-        the power state.
+        Graceful shutdown through the guest tools. Returns `202` with a task;
+        the machine may still be running when the task succeeds. Poll
+        `getVirtualMachine` to follow the power state.
       parameters:
         - $ref: "#/components/parameters/VirtualMachineId"
       responses:
-        "200":
-          $ref: "#/components/responses/VirtualMachineAfterAction"
+        "202":
+          $ref: "#/components/responses/TaskAccepted"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
@@ -159,18 +165,46 @@ paths:
       summary: Cut the power of a virtual machine immediately.
       description: |
         Equivalent to unplugging the machine. The guest can lose data. Prefer
-        `shutdownVirtualMachine`.
+        `shutdownVirtualMachine`. Returns `202` with a task.
       parameters:
         - $ref: "#/components/parameters/VirtualMachineId"
       responses:
-        "200":
-          $ref: "#/components/responses/VirtualMachineAfterAction"
+        "202":
+          $ref: "#/components/responses/TaskAccepted"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/VirtualMachineNotFound"
         "409":
           $ref: "#/components/responses/PowerStateConflict"
+        "502":
+          $ref: "#/components/responses/HypervisorUnreachable"
+  /tasks/{taskId}:
+    get:
+      operationId: getTask
+      tags: [Tasks]
+      summary: Get the state of a task started by a power action.
+      description: |
+        Tasks are kept by the microservice for a limited time. An expired or
+        unknown task returns 404, in which case callers check the machine with
+        `getVirtualMachine`.
+      parameters:
+        - $ref: "#/components/parameters/TaskId"
+      responses:
+        "200":
+          description: The task.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/TaskNotFound"
         "502":
           $ref: "#/components/responses/HypervisorUnreachable"
 components:
@@ -193,6 +227,17 @@ components:
         maxLength: 128
         pattern: "^[A-Za-z0-9._:-]+$"
         examples: ["6f1c2a9e-3b7d-4c55-9d0a-1e2f3a4b5c6d", "pve1:100"]
+    TaskId:
+      name: taskId
+      in: path
+      required: true
+      description: Opaque identifier returned by a power action.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+        pattern: "^[A-Za-z0-9._:-]+$"
+        examples: ["UPID:pve1:0001A2B3:start:100", "b2c4e6a8-1d3f-4a5b-8c7d-9e0f1a2b3c4d"]
     Limit:
       name: limit
       in: query
@@ -210,12 +255,18 @@ components:
         type: string
         maxLength: 512
   responses:
-    VirtualMachineAfterAction:
-      description: The virtual machine as seen right after the action.
+    TaskAccepted:
+      description: The hypervisor accepted the action. Follow it with `getTask`.
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/VirtualMachine"
+            $ref: "#/components/schemas/Task"
+    TaskNotFound:
+      description: No task has this identifier, or it has expired.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
     InvalidRequest:
       description: A parameter is missing or invalid.
       content:
@@ -267,7 +318,7 @@ components:
         contractVersion:
           type: string
           description: Version of this contract the microservice implements.
-          examples: ["0.2.0"]
+          examples: ["0.3.0"]
         hostingEnvironment:
           $ref: "#/components/schemas/HostingEnvironment"
         hypervisorKind:
@@ -406,6 +457,28 @@ components:
         hostName:
           type: string
           description: Cluster node or hypervisor currently running the machine.
+    TaskState:
+      type: string
+      description: |
+        Task state normalized across hypervisors. `succeeded` and `failed` are
+        final.
+      enum: [pending, running, succeeded, failed]
+    Task:
+      type: object
+      description: A power action accepted by the hypervisor.
+      required: [id, state, virtualMachineId]
+      properties:
+        id:
+          type: string
+          description: Opaque identifier chosen by the microservice, such as a Proxmox UPID.
+        state:
+          $ref: "#/components/schemas/TaskState"
+        virtualMachineId:
+          type: string
+          description: '`VirtualMachine.id` the task acts on.'
+        error:
+          $ref: "#/components/schemas/Problem"
+          description: Present only when `state` is `failed`.
     VirtualMachinePage:
       type: object
       required: [items]
