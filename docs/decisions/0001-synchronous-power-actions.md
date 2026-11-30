@@ -1,5 +1,7 @@
 # 0001 - Synchronous power actions and bearer token
 
+> Power actions are now asynchronous, see [0002](0002-asynchronous-power-actions.md). The rest of this decision still applies.
+
 ## Context
 
 The proof of concept must list and start a VM on Hyper-V and Proxmox. Both
